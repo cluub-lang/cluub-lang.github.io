@@ -1,0 +1,66 @@
+name: Pages
+# Builds https://cluub-lang.github.io/ from the docs in cluub-lang/cluub and publishes it with GitHub Pages
+# (Settings → Pages → Source: GitHub Actions). Publishing makes no commits, so this repository only
+# changes when this workflow does.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  repository_dispatch:
+    types: [docs]
+  # Picks up docs changes in cluub-lang/cluub within half an hour, even without a dispatch.
+  schedule:
+    - cron: '*/30 * * * *'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - name: Find the docs version to publish
+        id: check
+        run: |
+          sha=$(git ls-remote https://github.com/cluub-lang/cluub.git refs/heads/main | cut -f1)
+          live=$(curl -fsS https://cluub-lang.github.io/build-sha.txt 2>/dev/null || echo none)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$sha" = "$live" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "Docs are up to date ($sha)"; fi
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.skip != 'true'
+        with:
+          repository: cluub-lang/cluub
+          ref: ${{ steps.check.outputs.sha }}
+      - uses: actions/setup-node@v4
+        if: steps.check.outputs.skip != 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - name: Build the docs
+        if: steps.check.outputs.skip != 'true'
+        working-directory: docs
+        run: |
+          npm ci
+          npm run build
+          echo "${{ steps.check.outputs.sha }}" > .vitepress/dist/build-sha.txt
+          touch .vitepress/dist/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.check.outputs.skip != 'true'
+        with:
+          path: docs/.vitepress/dist
+  deploy:
+    needs: build
+    if: needs.build.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
